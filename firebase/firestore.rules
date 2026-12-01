@@ -1,0 +1,48 @@
+rules_version = '2';
+// Gold Ledger - Firestore security rules (DEFAULT DENY).
+// What these do, in plain words:
+//   * A signed-in user can read or write only their own data; nobody can see anyone else's.
+//   * Events can be CREATED once and never changed or deleted. History is permanent.
+//   * Every document may only contain the exact fields the app writes, with bounded sizes.
+//   * The server stamps the time itself (serverTs == request.time); the phone cannot fake it.
+// Each signed-in user can only touch their OWN subtree (/users/{their uid}/...). No UID needs to be pasted in.
+// After the owner has registered, switch OFF new sign-ups in the Firebase console (Authentication > Settings >
+// User actions) so strangers cannot create accounts and use up the free quota.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    match /users/{uid}/datasets/{datasetId} {
+      allow read: if isOwner(uid);
+      // The wrapped (encrypted) dataset key. Created once. Key rotation is deliberately not allowed yet.
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['datasetId', 'v', 'wrappedKey', 'createdAt'])
+        && request.resource.data.datasetId == datasetId
+        && request.resource.data.v == 1
+        && request.resource.data.wrappedKey.keys().hasOnly(['v', 'kv', 'salt', 'n', 'c'])
+        && request.resource.data.wrappedKey.c is string
+        && request.resource.data.wrappedKey.c.size() < 200;
+      allow update, delete: if false;
+
+      match /events/{eventId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && request.resource.data.keys().hasOnly(['eventId', 'v', 'kv', 'n', 'c', 'serverTs'])
+          && request.resource.data.eventId == eventId
+          && request.resource.data.v == 1
+          && request.resource.data.kv is int
+          && request.resource.data.n is string && request.resource.data.n.size() == 16
+          && request.resource.data.c is string && request.resource.data.c.size() < 20000
+          && request.resource.data.serverTs == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
