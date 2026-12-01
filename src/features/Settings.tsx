@@ -54,7 +54,7 @@ export function Settings({ rt, onWiped, persisted }: { rt: Runtime; onWiped: () 
 
   return (
     <>
-      <h1>Settings</h1>
+      <div className="page-intro"><div className="eyebrow">YOUR ACCOUNT & DATA</div><h1>Settings<span className="gold-period">.</span></h1><p className="muted">Manage your books, backups and security.</p></div>
 
       <h3>Sync</h3>
       <div className="card stack">

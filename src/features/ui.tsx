@@ -1,16 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ValidationError } from '../application/ledger';
 import type { SyncStatus } from '../infrastructure/sync/engine';
+import { Icon } from './Icons';
 
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   return (
     <div className="sheet-bg" onClick={onClose}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={title}>
         <div className="grab" />
-        <div className="row between">
-          <h1 style={{ margin: '8px 0' }}>{title}</h1>
-          <button className="plain small" onClick={onClose}>Close</button>
-        </div>
+        <div className="sheet-heading row between"><div><span className="eyebrow">GOLD LEDGER</span><h1>{title}</h1></div><button className="plain small icon-close" onClick={onClose} aria-label="Close"><Icon name="close"/></button></div>
         {children}
       </div>
     </div>
@@ -60,12 +58,10 @@ export function StatusPill({ s, online, onClick }: { s: SyncStatus; online: bool
   else if (s.lastError) { cls = 'bad'; text = `Sync problem · ${s.pending} waiting`; }
   else if (s.pending) { cls = 'warn'; text = `${s.pending} waiting to sync`; }
   return (
-    <span className={`pill ${cls}`} onClick={onClick} style={{ cursor: onClick ? 'pointer' : undefined }} role="status">
-      <span className="dot" /> {text}
-    </span>
+    <span className={`pill sync-pill ${cls}`} role="status">{onClick ? <button type="button" className="sync-button" onClick={onClick}><span className="dot"/> {text}</button> : <><span className="dot"/> {text}</>}</span>
   );
 }
 
 export function Back({ to, label = 'Back' }: { to: string; label?: string }) {
-  return <div className="topbar"><button className="back" onClick={() => (location.hash = to)}>‹ {label}</button></div>;
+  return <div className="topbar"><button className="back" onClick={() => (location.hash = to)}><Icon name="back"/> {label}</button></div>;
 }

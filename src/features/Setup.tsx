@@ -6,6 +6,7 @@ import { RecoverySave } from './Recovery';
 import type { Services } from '../app/runtime';
 import { useAuthEmail, useOnline } from '../app/hooks';
 import { errMsg } from './ui';
+import { Brand, Icon } from './Icons';
 
 type Stage = 'login' | 'create' | 'legacy' | 'recover' | 'restore' | 'connect';
 export function Setup({ svc, onDone }: { svc: Services; onDone: () => void }) {
@@ -42,9 +43,7 @@ export function Setup({ svc, onDone }: { svc: Services; onDone: () => void }) {
     try {await openPasswordBook(svc.db,svc.transport,pw,uid());done();} catch(e) {setErr(errMsg(e));}
   };
   const back = () => {setErr('');setInfo('');setSecret('');setLegacy('');setStage('login');};
-  return <>
-    <img src="/icon-192.png" className="logo" alt="" style={{marginTop:28}}/><h1>Gold Ledger</h1>
-    <p className="muted">Private gold accounts that work without internet.</p>
+  return <div className="setup-layout"><div className="setup-brand"><Brand/><div className="setup-art" aria-hidden="true"><Icon name="ledger" width="92" height="92"/></div><div className="eyebrow">YOUR PRIVATE LEDGER</div><h1>Every detail.<br/>Accounted for<span className="gold-period">.</span></h1><p>Private gold accounts that work without internet.</p><span className="secure-note"><Icon name="shield"/> Encrypted on your device</span></div><div className="setup-panel">
     {demo && <div className="banner gold"><b>Demo mode</b>Simulated cloud inside this browser. Use fictional records.</div>}
     {stage === 'login' && <>
       <h2>{demo ? 'Open your demo books' : signup ? 'Create your account' : 'Sign in'}</h2>
@@ -82,5 +81,5 @@ export function Setup({ svc, onDone }: { svc: Services; onDone: () => void }) {
     {stage==='login'&&demo&&<button className="plain" onClick={()=>setStage('restore')}>Restore demo backup</button>}
     {stage==='login'&&!demo&&<p className="small muted">To restore a backup, first sign in and connect your books, then choose Restore file in Settings.</p>}
     {stage==='connect'&&cloudExists&&<p className="small muted">Do not create new books to recover old records.</p>}
-  </>;
+  </div></div>;
 }

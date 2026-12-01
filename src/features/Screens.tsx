@@ -6,6 +6,7 @@ import type { Runtime } from '../app/runtime';
 import { loadSample } from '../app/sampleData';
 import { OrderForm, PartyForm, PaymentForm, ReasonSheet } from './Forms';
 import { Back, errMsg, shortDevice, toast, when } from './ui';
+import { Icon } from './Icons';
 
 const go = (to: string) => { location.hash = to; };
 const Balance = ({ paise, big }: { paise: number; big?: boolean }) => (
@@ -18,55 +19,61 @@ export function Home({ book, rt, backupBanner }: { book: Book; rt: Runtime; back
   const [orderSheet, setOrderSheet] = useState(false);
   const top = book.parties.filter((p) => p.balancePaise > 0).sort((a, b) => b.balancePaise - a.balancePaise).slice(0, 5);
   const recent = book.orders.slice().sort((a, b) => (a.state.updatedAt < b.state.updatedAt ? 1 : -1)).slice(0, 5);
-  const attention = book.issues.filter((i) => i.severity !== 'warning' || true);
+  const attention = book.issues;
+  const openOrders = book.orders.filter(o => o.fields.status === 'open').length;
   return (
-    <>
+    <div className="home-page">
+      <div className="page-intro"><div className="eyebrow">YOUR BUSINESS AT A GLANCE</div><h1>Overview<span className="gold-period">.</span></h1><p className="muted">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</p></div>
+      <section className="hero balance-hero" aria-label="Outstanding balances">
+        <div className="hero-art" aria-hidden="true"><i/><i/><i/></div>
+        <div className="hero-top"><span className="hero-label">Parties owe you</span><span className="hero-icon"><Icon name="ledger"/></span></div>
+        <div className="big num">{formatINR(book.totalOutstandingPaise)}</div>
+        <div className="hero-footer"><span>You owe parties</span><strong className="num">{formatINR(book.totalOwedByUsPaise)}</strong></div>
+      </section>
+      <div className="quick-actions">
+        <button className="action-primary" onClick={() => (book.parties.length ? setOrderSheet(true) : setPartySheet(true))}><Icon name="plus"/>New order<Icon name="chevron" className="action-arrow"/></button>
+        <button className="action-secondary" onClick={() => setPartySheet(true)}><Icon name="personPlus"/>New party</button>
+      </div>
+      <div className="overview-strip"><div><Icon name="parties"/><div><span>Parties</span><strong>{book.parties.length}</strong></div></div><div><Icon name="order"/><div><span>Open orders</span><strong>{openOrders}</strong></div></div><div><Icon name="check"/><div><span>Delivered</span><strong>{book.orders.filter(o => o.fields.status === 'delivered').length}</strong></div></div></div>
       {attention.length > 0 && (
         <div className={`banner ${attention.some((i) => i.severity === 'conflict') ? 'bad' : ''}`} onClick={() => go('/issues')} style={{ cursor: 'pointer' }}>
-          <b>{attention.length} thing{attention.length > 1 ? 's' : ''} need a look</b>
-          <span className="small">{attention[0].message}</span>
+          <b>{attention.length} thing{attention.length > 1 ? 's' : ''} need a look</b><span className="small">{attention[0].message}</span>
         </div>
       )}
       {backupBanner}
-      <div className="card hero" style={{ marginTop: 12 }}>
-        <div className="small" style={{ opacity: .8 }}>Parties owe you</div>
-        <div className="big num">{formatINR(book.totalOutstandingPaise)}</div>
-        {book.totalOwedByUsPaise > 0 && <div className="small" style={{ opacity: .85 }}>You owe parties {formatINR(book.totalOwedByUsPaise)}</div>}
-      </div>
-      <div className="btnrow" style={{ marginTop: 12 }}>
-        <button onClick={() => (book.parties.length ? setOrderSheet(true) : setPartySheet(true))}>＋ New order</button>
-        <button className="ghost" onClick={() => setPartySheet(true)}>＋ New party</button>
-      </div>
       {book.parties.length === 0 && (
-        <div className="card" style={{ marginTop: 16 }}>
-          <b>Nothing here yet</b>
-          <p className="muted small">Add a party and an order, or fill the app with made-up sample records to see how it behaves.</p>
+        <div className="empty-state">
+          <span className="empty-icon"><Icon name="ledger" width="28" height="28"/></span><h2>Nothing here yet</h2>
+          <p className="muted">Add a party and an order, or explore with fictional records first.</p>
           <button className="plain" onClick={async () => { try { await loadSample(rt.ledger); toast('Sample records added'); } catch (e) { toast(errMsg(e)); } }}>Load sample records</button>
         </div>
       )}
-      {top.length > 0 && <><h3>Biggest balances</h3><div className="list">{top.map((p) => <PartyRow key={p.id} p={p} />)}</div></>}
-      {recent.length > 0 && <><h3>Recent orders</h3><div className="list">{recent.map((o) => <OrderRow key={o.id} o={o} book={book} />)}</div></>}
+      <div className="dashboard-lists">
+        {top.length > 0 && <section className="ledger-section"><div className="section-heading"><h2>Biggest balances</h2><a href="#/parties">All parties <Icon name="chevron"/></a></div><div className="list ledger-list">{top.map((p) => <PartyRow key={p.id} p={p} />)}</div></section>}
+        {recent.length > 0 && <section className="ledger-section"><div className="section-heading"><h2>Recent orders</h2><span className="muted small">Latest activity</span></div><div className="list ledger-list">{recent.map((o) => <OrderRow key={o.id} o={o} book={book} />)}</div></section>}
+      </div>
       {partySheet && <PartyForm ledger={rt.ledger} onClose={() => setPartySheet(false)} onSaved={(id) => go(`/party/${id}`)} />}
       {orderSheet && <OrderForm ledger={rt.ledger} book={book} onClose={() => setOrderSheet(false)} onSaved={(id) => go(`/order/${id}`)} />}
-    </>
+    </div>
   );
 }
 
 function PartyRow({ p }: { p: PartyView }) {
   return (
-    <div className="card tap row between" onClick={() => go(`/party/${p.id}`)}>
+    <a className="card tap ledger-row" href={`#/party/${p.id}`}>
+      <span className="avatar">{p.fields.name.trim().split(/\s+/).slice(0,2).map(w=>w[0]?.toUpperCase()).join('')}</span>
       <div className="grow"><b>{p.fields.name}</b><div className="muted small">{p.orders.length} order{p.orders.length === 1 ? '' : 's'} · {p.fields.role}</div></div>
-      <Balance paise={p.balancePaise} />
-    </div>
+      <Balance paise={p.balancePaise} /><Icon name="chevron" className="row-chevron"/>
+    </a>
   );
 }
 function OrderRow({ o, book }: { o: OrderView; book: Book }) {
   const party = book.parties.find((p) => p.id === o.fields.partyId);
   return (
-    <div className="card tap" onClick={() => go(`/order/${o.id}`)}>
-      <div className="row between"><b>{o.fields.item}</b>{statusPill(o)}</div>
-      <div className="row between small muted"><span>{party?.fields.name} · {o.fields.orderDate}</span><Balance paise={o.balancePaise} /></div>
-    </div>
+    <a className="card tap ledger-row order-row" href={`#/order/${o.id}`}>
+      <span className="avatar order-avatar"><Icon name="order"/></span><div className="grow"><div className="row between"><b>{o.fields.item}</b></div><div className="muted small">{party?.fields.name} · {o.fields.orderDate}</div></div>
+      <div className="row-value"><Balance paise={o.balancePaise}/>{statusPill(o)}</div><Icon name="chevron" className="row-chevron"/>
+    </a>
   );
 }
 
@@ -76,10 +83,10 @@ export function Parties({ book, rt }: { book: Book; rt: Runtime }) {
   const list = book.parties.filter((p) => p.fields.name.toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.balancePaise - a.balancePaise || a.fields.name.localeCompare(b.fields.name));
   return (
     <>
-      <div className="row between"><h1>Parties</h1><button className="small" onClick={() => setSheet(true)}>＋ New</button></div>
-      <input placeholder="Search parties" value={q} onChange={(e) => setQ(e.target.value)} style={{ marginBottom: 10 }} />
-      <div className="list">{list.map((p) => <PartyRow key={p.id} p={p} />)}</div>
-      {list.length === 0 && <p className="muted">No parties yet.</p>}
+      <div className="page-intro"><div className="eyebrow">CONTACTS & BALANCES</div><div className="row between"><h1>Parties<span className="gold-period">.</span></h1><button className="small" onClick={() => setSheet(true)}><Icon name="plus"/>New</button></div><p className="muted">{book.parties.length} in your books</p></div>
+      <div className="search-box"><Icon name="search"/><input aria-label="Search parties" placeholder="Search parties" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      <div className="list ledger-list">{list.map((p) => <PartyRow key={p.id} p={p} />)}</div>
+      {list.length === 0 && <p className="muted empty-state">{q ? 'No matching parties.' : 'No parties yet.'}</p>}
       {sheet && <PartyForm ledger={rt.ledger} onClose={() => setSheet(false)} onSaved={(id) => go(`/party/${id}`)} />}
     </>
   );
@@ -95,10 +102,10 @@ export function PartyPage({ id, book, rt }: { id: string; book: Book; rt: Runtim
       <Back to="/parties" label="Parties" />
       <div className="row between"><h1>{p.fields.name}</h1><button className="plain small" onClick={() => setEdit(true)}>Edit</button></div>
       <p className="muted small">{p.fields.role}{p.fields.phone ? ` · ${p.fields.phone}` : ''}</p>
-      <div className="card"><div className="small muted">{p.balancePaise < 0 ? 'You owe them' : 'They owe you'}</div><Balance paise={Math.abs(p.balancePaise)} big /></div>
+      <div className="hero detail-hero"><div className="hero-label">{p.balancePaise < 0 ? 'You owe them' : 'They owe you'}</div><div className="big num">{formatINR(Math.abs(p.balancePaise))}</div></div>
       <div className="btnrow" style={{ marginTop: 12 }}><button onClick={() => setNewOrder(true)}>＋ New order</button></div>
       <h3>Orders</h3>
-      <div className="list">{p.orders.map((o) => <OrderRow key={o.id} o={o} book={book} />)}</div>
+      <div className="list ledger-list">{p.orders.map((o) => <OrderRow key={o.id} o={o} book={book} />)}</div>
       {p.orders.length === 0 && <p className="muted">No orders yet.</p>}
       {edit && <PartyForm ledger={rt.ledger} initial={p} onClose={() => setEdit(false)} />}
       {newOrder && <OrderForm ledger={rt.ledger} book={book} presetPartyId={p.id} onClose={() => setNewOrder(false)} onSaved={(oid) => go(`/order/${oid}`)} />}
@@ -149,7 +156,9 @@ export function OrderPage({ id, book, rt, events }: { id: string; book: Book; rt
       ))}
       {o.problems.map((p) => <div key={p} className="banner">{p}</div>)}
 
-      <div className="card" style={{ marginTop: 12 }}>
+      <div className="hero detail-hero"><div className="hero-label">{o.balancePaise < 0 ? 'Credit balance' : 'Outstanding balance'}</div><div className="big num">{formatINR(Math.abs(o.balancePaise))}</div><div className="hero-footer"><span>Paid</span><strong>{formatINR(o.paidPaise)}</strong></div></div>
+      <div className="card calculation-card" style={{ marginTop: 12 }}>
+        <div className="eyebrow">ORDER BREAKDOWN</div>
         {c ? (
           <table className="calc"><tbody>
             <tr><td>Gross weight</td><td>{formatGrams(f.grossMg)}</td></tr>

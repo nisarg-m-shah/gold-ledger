@@ -7,6 +7,7 @@ import { Home, Issues, OrderPage, PartyPage, Parties } from './features/Screens'
 import { Settings } from './features/Settings';
 import { Setup } from './features/Setup';
 import { StatusPill, ToastHost, ago } from './features/ui';
+import { Brand, Icon, type IconName } from './features/Icons';
 
 export function App() {
   const [svc, setSvc] = useState<Services | null>(null);
@@ -98,21 +99,23 @@ function Main({ rt, onWiped }: { rt: Runtime; onWiped: () => void }) {
   else if (a === 'about') page = <About />;
   else page = <Home book={book} rt={rt} backupBanner={backupBanner} />;
 
-  const tab = (to: string, ico: string, label: string, on: boolean) => <a href={`#${to}`} className={on ? 'on' : ''}><span className="ico">{ico}</span>{label}</a>;
+  const tab = (to: string, ico: IconName, label: string, on: boolean) => <a href={`#${to}`} className={on ? 'on' : ''} aria-current={on ? 'page' : undefined}><span className="ico"><Icon name={ico}/></span>{label}</a>;
   const home = !a;
 
   return (
     <>
-      <div className="row between" style={{ paddingTop: 12 }}>
-        <div className="row"><img src="/icon-192.png" alt="" width={28} height={28} style={{ borderRadius: 7 }} /><b>Gold Ledger</b></div>
+      <header className="app-header">
+        <Brand />
         <StatusPill s={status} online={online} onClick={() => (location.hash = '/settings')} />
-      </div>
+      </header>
       {needRefresh && (
         <div className="banner gold"><b>An update is ready</b><span className="small">Finish what you are doing, then tap Update. Your records stay as they are.</span>
           <div><button className="small" onClick={() => updateServiceWorker(true)}>Update now</button></div></div>
       )}
-      {page}
-      <nav className="tabs"><div>{tab('/', '🏠', 'Home', home)}{tab('/parties', '👥', 'Parties', a === 'parties' || a === 'party' || a === 'order')}{tab('/settings', '⚙️', 'Settings', a === 'settings' || a === 'about')}</div></nav>
+      <main className="page" key={route.join('/')}>
+        {page}
+      </main>
+      <nav className="tabs" aria-label="Main navigation"><div>{tab('/', 'home', 'Home', home)}{tab('/parties', 'parties', 'Parties', a === 'parties' || a === 'party' || a === 'order')}{tab('/settings', 'settings', 'Settings', a === 'settings' || a === 'about')}</div></nav>
     </>
   );
 }
