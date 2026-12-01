@@ -1,4 +1,4 @@
-import { _storeSession, type Session } from '../../application/book';
+import { prepareSession, persistSession, canonicalRecovery, type Session } from '../../application/book';
 import { validateEventShape } from '../../domain/schema';
 import { decryptEvent, importDek, openJson, sealJson, sha256Hex, unwrapDek, IntegrityError, type Envelope, type WrappedKey } from '../crypto/crypto';
 import { getMeta, setMeta, type GoldDb } from '../local/db';
@@ -19,6 +19,7 @@ interface BackupFile {
   datasetId: string;
   createdAt: string;
   wrappedKey: WrappedKey;
+  recoveryKey?: WrappedKey;
   manifest: { n: string; c: string };
   events: Envelope[];
 }
@@ -47,18 +48,19 @@ export async function exportBackup(db: GoldDb, s: Session) {
     v: VERSION,
     datasetId: s.datasetId,
     createdAt: new Date().toISOString(),
-    wrappedKey: s.wrapped,
+    wrappedKey: await getMeta<WrappedKey>(db.keyMetadata, 'wrapped') ?? s.wrapped,
+    recoveryKey: await getMeta<WrappedKey>(db.keyMetadata, 'recoveryKey') ?? s.recoveryKey,
     manifest: await sealJson(s.dek, manifestAad(s.datasetId), manifest),
     events: rows.map((r) => r.envelope),
   };
   const stamp = file.createdAt.slice(0, 16).replace(/[-:T]/g, '');
-  await setMeta(db.backupMeta, 'lastExport', { at: Date.now(), count: rows.length, pending, confirmed: false });
   return { json: JSON.stringify(file), filename: `gold-ledger-backup-${stamp}.json`, count: rows.length, pending };
 }
 
-export async function confirmBackupSaved(db: GoldDb) {
-  const m = await getMeta<{ at: number; count: number; pending: number; confirmed: boolean }>(db.backupMeta, 'lastExport');
-  if (m) await setMeta(db.backupMeta, 'lastExport', { ...m, confirmed: true, confirmedAt: Date.now() });
+// Record a handoff only after the download/share was initiated, not when a share is cancelled.
+// A browser cannot verify that a file was saved to independent storage.
+export async function recordBackupHandoff(db: GoldDb, backup: { count: number; pending: number }, method: 'shared' | 'downloaded') {
+  await setMeta(db.backupMeta, 'lastExport', { at: Date.now(), count: backup.count, pending: backup.pending, confirmed: false, method });
 }
 
 export function parseBackup(text: string): BackupFile {
@@ -95,7 +97,8 @@ export async function importBackup(db: GoldDb, text: string, session: Session | 
     dek = session.dek;
   } else {
     if (!passphrase) throw new BackupError('The passphrase is needed to open this backup.');
-    dekRaw = await unwrapDek(f.wrappedKey, passphrase, f.datasetId); // throws on wrong code
+    try { dekRaw = await unwrapDek(f.wrappedKey, passphrase, f.datasetId); }
+    catch (e) { if (!f.recoveryKey) throw e; dekRaw = await unwrapDek(f.recoveryKey, canonicalRecovery(passphrase), f.datasetId); }
     dek = await importDek(dekRaw, false);
   }
 
@@ -123,8 +126,9 @@ export async function importBackup(db: GoldDb, text: string, session: Session | 
   const existing = new Set((await db.events.bulkGet(decoded.map((d) => d.event.id))).filter(Boolean).map((r) => r!.id));
   const fresh = decoded.filter((d) => !existing.has(d.event.id));
 
+  const prepared = !session ? await prepareSession({ datasetId: f.datasetId, dekRaw: dekRaw!, wrapped: f.wrappedKey, recoveryKey: f.recoveryKey }, true) : null;
   await db.transaction('rw', db.events, db.outbox, db.appMeta, db.keyMetadata, async () => {
-    if (!session) await _storeSession(db, { datasetId: f.datasetId, dekRaw: dekRaw!, wrapped: f.wrappedKey }, true);
+    if (prepared) await persistSession(db, prepared);
     await db.events.bulkAdd(fresh.map((d) => ({ id: d.event.id, entityId: d.event.entityId, entityKind: d.event.entityKind, event: d.event, envelope: d.env, source: 'restore' as const, ackedAt: null })));
     // Whether the cloud has them is unknown: queue them; the server answers "exists-same" for ones it already has.
     await db.outbox.bulkAdd(fresh.map((d) => ({ eventId: d.event.id, envelope: d.env, attempts: 0, nextAttemptAt: 0 })));

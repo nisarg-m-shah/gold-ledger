@@ -17,19 +17,35 @@ service cloud.firestore {
 
     match /users/{uid}/datasets/{datasetId} {
       allow read: if isOwner(uid);
-      // The wrapped (encrypted) dataset key. Created once. Key rotation is deliberately not allowed yet.
-      allow create: if isOwner(uid)
-        && request.resource.data.keys().hasOnly(['datasetId', 'v', 'wrappedKey', 'createdAt'])
-        && request.resource.data.datasetId == datasetId
-        && request.resource.data.v == 1
-        && request.resource.data.wrappedKey.keys().hasOnly(['v', 'kv', 'salt', 'n', 'c'])
-        && request.resource.data.wrappedKey.c is string
-        && request.resource.data.wrappedKey.c.size() < 200;
-      allow update, delete: if false;
+      function validWrap(w) {
+        return w is map && w.keys().hasAll(['v','kv','kdf','iter','salt','n','c'])
+          && w.keys().hasOnly(['v','kv','kdf','iter','salt','n','c'])
+          && w.v == 1 && w.kv is int && w.kdf == 'pbkdf2-sha256'
+          && w.iter is int && w.iter >= 100000 && w.iter <= 5000000
+          && w.salt is string && w.salt.size() == 24
+          && w.n is string && w.n.size() == 16
+          && w.c is string && w.c.size() == 64;
+      }
+      function validKeys(d) {
+        return d.keys().hasAll(['datasetId','v','wrappedKey','createdAt','recoveryKey','keyFingerprint','revision'])
+          && d.keys().hasOnly(['datasetId','v','wrappedKey','createdAt','recoveryKey','keyFingerprint','revision'])
+          && d.datasetId == datasetId && d.v == 1 && d.createdAt is int
+          && validWrap(d.wrappedKey) && validWrap(d.recoveryKey)
+          && d.keyFingerprint is string && d.keyFingerprint.matches('^[a-f0-9]{64}$')
+          && d.revision is int && d.revision >= 1;
+      }
+      allow create: if isOwner(uid) && validKeys(request.resource.data) && request.resource.data.revision == 1;
+      allow update: if isOwner(uid) && validKeys(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wrappedKey','recoveryKey','keyFingerprint','revision'])
+        && request.resource.data.revision == resource.data.get('revision', 0) + 1
+        && (!('keyFingerprint' in resource.data) || request.resource.data.keyFingerprint == resource.data.keyFingerprint);
+      allow delete: if false;
 
       match /events/{eventId} {
         allow read: if isOwner(uid);
         allow create: if isOwner(uid)
+          && exists(/databases/$(database)/documents/users/$(uid)/datasets/$(datasetId))
+          && request.resource.data.keys().hasAll(['eventId', 'v', 'kv', 'n', 'c', 'serverTs'])
           && request.resource.data.keys().hasOnly(['eventId', 'v', 'kv', 'n', 'c', 'serverTs'])
           && request.resource.data.eventId == eventId
           && request.resource.data.v == 1

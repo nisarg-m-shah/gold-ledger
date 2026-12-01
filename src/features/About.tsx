@@ -26,7 +26,7 @@ export function About() {
         <li>Which screen would you open most? Which Excel sheet or report do you check every day?</li>
         <li>Do you ever enter things on both phones while offline?</li>
       </ol></div>
-      <p className="muted small" style={{ marginTop: 16 }}>Your records are locked with a key that only you hold. The cloud copy cannot be read without your passphrase.</p>
+      <p className="muted small" style={{ marginTop: 16 }}>Your records are locked with a key that only you hold. The cloud copy cannot be read without the encryption key unlocked by your password or emergency recovery key.</p>
     </>
   );
 }

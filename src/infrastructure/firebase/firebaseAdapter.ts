@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { browserLocalPersistence, createUserWithEmailAndPassword, indexedDBLocalPersistence, initializeAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, type Auth } from 'firebase/auth';
+import { browserLocalPersistence, createUserWithEmailAndPassword, EmailAuthProvider, reauthenticateWithCredential, updatePassword, sendPasswordResetEmail, indexedDBLocalPersistence, initializeAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, type Auth } from 'firebase/auth';
 import {
   collection, doc, documentId, getDocsFromServer, getFirestore, limit, orderBy, query, runTransaction, serverTimestamp, startAfter, Timestamp, type Firestore, FirestoreError,
 } from 'firebase/firestore';
@@ -60,6 +60,19 @@ export function createFirebase(cfg: FirebaseConfig): { auth: AuthPort; transport
 
   const auth: AuthPort = {
     current: () => email,
+    currentId: () => fbAuth.currentUser?.uid ?? null,
+    async verifyPassword(password) {
+      const user = fbAuth.currentUser;
+      if (!user?.email) throw new Error('Sign in first.');
+      try { await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password)); } catch (e) { throw mapError(e); }
+    },
+    async changePassword(oldPassword, newPassword) {
+      await auth.verifyPassword(oldPassword);
+      const user = fbAuth.currentUser;
+      if (!user) throw new Error('Sign in first.');
+      try { await updatePassword(user, newPassword); } catch (e) { throw mapError(e); }
+    },
+    async resetPassword(email) { try { await sendPasswordResetEmail(fbAuth, email); } catch (e) { throw mapError(e); } },
     ready: () => ready,
     async signIn(e, p) {
       try { await signInWithEmailAndPassword(fbAuth, e, p); } catch (err) { throw mapError(err); }
@@ -85,7 +98,7 @@ export function createFirebase(cfg: FirebaseConfig): { auth: AuthPort; transport
         const snap = await withTimeout(getDocsFromServer(query(datasets(), limit(1))));
         if (snap.empty) return null;
         const d = snap.docs[0].data();
-        return { datasetId: snap.docs[0].id, wrappedKey: d.wrappedKey, createdAt: d.createdAt } as DatasetRecord;
+        return { ...d, datasetId: snap.docs[0].id } as DatasetRecord;
       } catch (e) { throw mapError(e); }
     },
     async createDataset(rec) {
@@ -94,9 +107,19 @@ export function createFirebase(cfg: FirebaseConfig): { auth: AuthPort; transport
           const ref = doc(datasets(), rec.datasetId);
           const existing = await tx.get(ref);
           if (existing.exists()) return 'exists' as const;
-          tx.set(ref, { datasetId: rec.datasetId, v: 1, wrappedKey: rec.wrappedKey, createdAt: rec.createdAt });
+          tx.set(ref, { ...rec, v: 1 });
           return 'created' as const;
         }, { maxAttempts: 1 }));
+      } catch (e) { throw mapError(e); }
+    },
+    async replaceKeyMetadata(datasetId, expectedRevision, next) {
+      try {
+        await withTimeout(runTransaction(db, async (tx) => {
+          const ref = doc(datasets(), datasetId);
+          const snap = await tx.get(ref);
+          if (!snap.exists() || (snap.data().revision ?? 0) !== expectedRevision) throw new Error('Security settings changed on another device. Please retry.');
+          tx.update(ref, { ...next, revision: expectedRevision + 1 });
+        }));
       } catch (e) { throw mapError(e); }
     },
     async put(datasetId, env): Promise<PutResult> {

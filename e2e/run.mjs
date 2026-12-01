@@ -1,6 +1,7 @@
 // End-to-end check in a real Chromium: install/setup, offline cold start, two "phones" syncing, offline payments on both.
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 
@@ -18,17 +19,25 @@ try {
   const a = await ctx.newPage();
   const errors = [];
   a.on('pageerror', (e) => errors.push(String(e)));
-  await a.goto(BASE);
+  await a.goto(BASE + '?demo=1');
 
-  // ---- P01/P02-ish: fresh install shows setup, creates the book with a recovery code
+  // ---- Fresh setup: one password and a saved emergency recovery key.
   const PASS = 'blue tiger mango river 2026';
-  await a.getByRole('button', { name: 'Create new books' }).click();
-  const pws = a.locator('input[type=password]');
-  await pws.nth(0).fill('short');
-  ok('weak passphrase is rejected (button disabled + hint)', (await a.getByRole('button', { name: 'Create my books' }).isDisabled()) && await a.getByText('at least 12').first().isVisible());
-  await pws.nth(0).fill(PASS); await pws.nth(1).fill(PASS + 'x');
-  ok('mismatched confirmation blocks creation', await a.getByRole('button', { name: 'Create my books' }).isDisabled());
-  await pws.nth(1).fill(PASS);
+  await a.locator('input[type=password]').fill('short');
+  await a.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await a.getByRole('button', { name: 'Create my books' }).waitFor();
+  ok('weak password cannot create books', await a.getByRole('button', { name: 'Create my books' }).isDisabled());
+  await a.getByRole('button', { name: 'Back', exact: true }).click();
+  await a.locator('input[type=password]').fill(PASS);
+  await a.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await a.getByRole('button', { name: 'Create my books' }).waitFor();
+  const recovery = await a.locator('.card code').innerText();
+  ok('recovery key generated', /^[0-9A-F-]{71}$/.test(recovery));
+  ok('creation requires a recovery key download', await a.getByRole('button', { name: 'Create my books' }).isDisabled());
+  ok('no recovery key re-entry or checkbox', (await a.locator('.card').filter({ has: a.getByRole('heading', { name: 'Save your emergency recovery key' }) }).locator('input').count()) === 0);
+  const [keyDownload] = await Promise.all([a.waitForEvent('download'), a.getByRole('button', { name: 'Download recovery key', exact: true }).click()]);
+  ok('download has correct filename and key', keyDownload.suggestedFilename() === 'gold-ledger-recovery.txt' && (await readFile(await keyDownload.path(), 'utf8')).includes(recovery));
+  ok('creation enabled after download without re-entry', await a.getByRole('button', { name: 'Create my books' }).isEnabled());
   await a.getByRole('button', { name: 'Create my books' }).click();
   await a.getByText('Nothing here yet').waitFor();
   await a.screenshot({ path: 'shots/01-empty-home.png' });
@@ -37,7 +46,7 @@ try {
   await a.getByText('Load sample records').click();
   await a.getByText('Ramesh Jewellers').first().waitFor();
   await a.screenshot({ path: 'shots/02-home.png' });
-  await a.goto(BASE + '#/parties');
+  await a.goto(BASE + '?demo=1#/parties');
   await a.getByText('Ramesh Jewellers').click();
   await a.getByText('Gold chain 22K').click();
   await a.getByText('Order total').waitFor();
@@ -54,56 +63,34 @@ try {
   ok('service worker controls the page', controlled);
   await ctx.setOffline(true);
   const off = await ctx.newPage();
-  await off.goto(BASE + '#/parties');
+  await off.goto(BASE + '?demo=1#/parties');
   await off.getByText('Ramesh Jewellers').waitFor({ timeout: 8000 }).then(() => ok('P04 cold start offline shows local data', true)).catch(() => ok('P04 cold start offline shows local data', false));
   await off.screenshot({ path: 'shots/04-offline-cold-start.png' });
   await off.close();
   await ctx.setOffline(false);
 
-  // ---- device C: wrong passphrase refused (typed fallback)
+  // ---- Device C: the same login password is the only remembered secret.
   const c = await ctx.newPage();
-  await c.goto(BASE + '?device=C');
-  await c.getByRole('button', { name: 'Type passphrase' }).click();
-  await c.locator('input[type=password]').fill('definitely not the passphrase');
-  await c.getByRole('button', { name: 'Connect', exact: true }).click();
-  ok('wrong passphrase is refused on a new phone', await c.getByText('does not match this book').waitFor({ timeout: 8000 }).then(() => true, () => false));
-  await c.getByRole('button', { name: 'Back' }).click();
-  await c.getByRole('button', { name: 'Type passphrase' }).click();
+  await c.goto(BASE + '?demo=1&device=C');
+  await c.locator('input[type=password]').fill('definitely not the password');
+  await c.getByRole('button', { name: 'Sign in', exact: true }).click();
+  ok('wrong password is refused on a new phone', await c.getByText('does not match this book').waitFor({ timeout: 8000 }).then(() => true, () => false));
+  await c.getByRole('button', { name: 'Back', exact: true }).click();
   await c.locator('input[type=password]').fill(PASS);
-  await c.getByRole('button', { name: 'Connect', exact: true }).click();
-  ok('typed passphrase connects a new phone', await c.getByText('Ramesh Jewellers').first().waitFor({ timeout: 15000 }).then(() => true, () => false));
+  await c.getByRole('button', { name: 'Sign in', exact: true }).click();
+  ok('one password connects a new phone', await c.getByText('Ramesh Jewellers').first().waitFor({ timeout: 15000 }).then(() => true, () => false));
   await c.close();
 
-  // ---- second phone B joins by SCANNING the QR shown on A (camera is stubbed with a canvas that draws A's QR)
+  // ---- Second phone B signs in using the same password.
   const b = await ctx.newPage();
   b.on('pageerror', (e) => errors.push('B: ' + String(e)));
-  await b.addInitScript(() => {
-    navigator.mediaDevices.getUserMedia = async () => {
-      const cv = document.createElement('canvas'); cv.width = 640; cv.height = 640; const x = cv.getContext('2d');
-      const img = new Image(); let cur = '';
-      setInterval(() => { x.fillStyle = '#fff'; x.fillRect(0, 0, 640, 640); if (window.__QR && window.__QR !== cur) { cur = window.__QR; img.src = cur; } if (img.complete && img.naturalWidth) x.drawImage(img, 20, 20, 600, 600); }, 80);
-      return cv.captureStream(15);
-    };
-  });
-  await b.goto(BASE + '?device=B');
-  await b.getByRole('button', { name: 'Scan from first phone' }).click();
-  await a.bringToFront();
-  await a.goto(BASE + '#/settings');
-  await a.getByRole('button', { name: 'Add another phone (show QR)' }).click();
-  await a.locator('.sheet input[type=password]').fill('wrong passphrase here');
-  await a.getByRole('button', { name: 'Show QR code' }).click();
-  ok('phone A refuses to show the QR for a wrong passphrase', await a.getByText('does not match this book').waitFor({ timeout: 8000 }).then(() => true, () => false));
-  await a.locator('.sheet input[type=password]').fill(PASS);
-  await a.getByRole('button', { name: 'Show QR code' }).click();
-  const qrSrc = await a.locator('img[alt="Pairing QR code"]').getAttribute('src', { timeout: 8000 });
-  ok('QR code is displayed on phone A', !!qrSrc && qrSrc.startsWith('data:image/png'));
-  await a.screenshot({ path: 'shots/qr-shown.png' });
-  await b.bringToFront();
-  await b.evaluate((src) => { window.__QR = src; }, qrSrc);
-  ok('phone B scanned the QR, joined and shows the books', await b.getByText('Ramesh Jewellers').first().waitFor({ timeout: 20000 }).then(() => true, () => false));
-  await a.bringToFront();
-  await a.getByRole('button', { name: 'Close' }).click(); // the QR sheet auto-hides when the page is backgrounded; close if still open
-  await a.locator('.sheet-bg').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
+  await b.goto(BASE + '?demo=1&device=B');
+  ok('no QR sign-in control', await b.getByRole('button', { name: /scan|QR/i }).count() === 0);
+  await b.locator('input[type=password]').fill(PASS);
+  await b.getByRole('button', { name: 'Sign in', exact: true }).click();
+  ok('phone B joins and shows the books', await b.getByText('Ramesh Jewellers').first().waitFor({ timeout: 20000 }).then(() => true, () => false));
+  await a.goto(BASE + '?demo=1#/settings');
+  ok('no QR export control in Settings', await a.getByRole('button', { name: /scan|QR|add another phone/i }).count() === 0);
 
   // ---- S03 in the UI: both phones offline, each records a payment on the same order
   const setSim = async (p, on) => { await p.goto(p.url().split('#')[0] + '#/settings'); const cb = p.getByLabel('Pretend there is no internet'); if ((await cb.isChecked()) !== on) await cb.click(); };
@@ -116,7 +103,7 @@ try {
   };
   await setSim(a, true); await setSim(b, true);
   await pay(a, '15000'); await pay(b, '5000');
-  await a.goto(BASE + '#/settings'); 
+  await a.goto(BASE + '?demo=1#/settings'); 
   const pill = await a.locator('.pill').first().innerText().catch(() => '?');
   ok('phone A honestly shows offline + waiting', /\d+ waiting/.test(pill), JSON.stringify(pill));
   await a.screenshot({ path: 'shots/05-offline-pending.png' });
@@ -132,14 +119,15 @@ try {
   await b.screenshot({ path: 'shots/06-converged.png', fullPage: true });
 
   // ---- backup file export contains no plaintext
-  await a.bringToFront(); await a.goto(BASE + '#/settings');
+  await a.bringToFront(); await a.goto(BASE + '?demo=1#/settings');
   const [dl] = await Promise.all([a.waitForEvent('download'), a.getByRole('button', { name: 'Make backup file' }).click()]);
   const fs = await import('node:fs');
   const path = await dl.path();
   const text = fs.readFileSync(path, 'utf8');
   ok('backup downloaded, ciphertext only (no names)', !text.includes('Ramesh') && text.includes('gold-ledger-backup'), `${text.length} bytes`);
-  await a.getByText('Is the file saved?').waitFor();
-  await a.screenshot({ path: 'shots/07-backup-confirm.png' });
+  await a.getByText(/Last file made.*download requested/).waitFor();
+  ok('no redundant backup confirmation', await a.getByRole('dialog', { name: 'Is the file saved?' }).count() === 0);
+  await a.screenshot({ path: 'shots/07-backup-downloaded.png' });
 
   ok('no uncaught page errors', errors.length === 0, errors.join(' | '));
 } catch (e) {

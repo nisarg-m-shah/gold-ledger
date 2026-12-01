@@ -1,14 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { baseOrder, firstDevice, secondDevice } from './helpers';
 import { ValidationError } from '../src/application/ledger';
-import { checkPassphrase, decodePairing, decryptEvent, encodePairing, encryptEvent, IntegrityError, PBKDF2_ITERATIONS, unwrapDek, wrapDek, WrongPassphraseError, importDek, randomBytes } from '../src/infrastructure/crypto/crypto';
+import { checkPassphrase, decryptEvent, encryptEvent, IntegrityError, PBKDF2_ITERATIONS, unwrapDek, wrapDek, WrongPassphraseError, importDek, randomBytes } from '../src/infrastructure/crypto/crypto';
 import type { LedgerEvent } from '../src/domain/types';
 import { projectBook } from '../src/domain/project';
 import { exportBackup, importBackup, BackupError } from '../src/infrastructure/backup/backup';
-import { joinWithPairing, joinWithPassphrase, loadSession, makePairingPayload } from '../src/application/book';
-import QRCode from 'qrcode';
-import jsQR from 'jsqr';
-import { PNG } from 'pngjs';
+import { joinWithPassphrase, loadSession } from '../src/application/book';
 import { GoldDb } from '../src/infrastructure/local/db';
 
 async function seed(d: Awaited<ReturnType<typeof firstDevice>>['device']) {
@@ -55,16 +52,6 @@ describe('crypto (A05, A06)', () => {
   it('rejects weak passphrases and accepts reasonable ones', () => {
     for (const bad of ['short', 'password1234', '123456789012', 'aaaaaaaaaaaaaa']) expect(checkPassphrase(bad).ok, bad).toBe(false);
     for (const good of ['correct horse battery staple', 'Mumbai-gold-2026-xyz!']) expect(checkPassphrase(good).ok, good).toBe(true);
-  });
-  it('pairing payload round-trips through a real QR image', async () => {
-    const raw = randomBytes(32);
-    const text = encodePairing('11111111-2222-3333-4444-555555555555', raw);
-    const dataUrl = await QRCode.toDataURL(text, { errorCorrectionLevel: 'M', margin: 2, scale: 6 });
-    const png = PNG.sync.read(Buffer.from(dataUrl.split(',')[1], 'base64'));
-    const decoded = jsQR(new Uint8ClampedArray(png.data), png.width, png.height);
-    expect(decoded?.data).toBe(text);
-    expect(decodePairing(decoded!.data).dekRaw).toEqual(raw);
-    expect(() => decodePairing('nonsense')).toThrow();
   });
 });
 
@@ -265,48 +252,14 @@ describe('sync', () => {
 });
 
 describe('adding a second phone', () => {
-  it('QR pairing: phone 1 re-enters passphrase, phone 2 uses the payload; no passphrase typed on phone 2', async () => {
-    const { device: a, store } = await firstDevice();
-    const { order } = await seed(a); await a.engine.syncOnce();
-    const s1 = (await loadSession(a.db))!;
-    await expect(makePairingPayload(s1, 'wrong passphrase here')).rejects.toBeInstanceOf(WrongPassphraseError);
-    const payload = await makePairingPayload(s1, 'correct horse battery staple');
-    const dbB = new GoldDb('pair-b-' + Math.random());
-    const { StoreTransport } = await import('../src/infrastructure/sync/storeTransport');
-    const { SyncEngine } = await import('../src/infrastructure/sync/engine');
-    const tB = new StoreTransport(store);
-    await joinWithPairing(dbB, tB, payload);
-    const sB = (await loadSession(dbB))!;
-    const engB = new SyncEngine(dbB, tB, sB.dek, sB.datasetId);
-    await engB.syncOnce({ full: true });
-    const book = projectBook((await dbB.events.toArray()).map((r) => r.event));
-    expect(book.orders[0].id).toBe(order);
-    expect(engB.status.offlineReady).toBe(true);
-    // the key on phone 2 is non-extractable
-    await expect(crypto.subtle.exportKey('raw', sB.dek)).rejects.toThrow();
-  });
-  it('a wrong or damaged scanned key is refused before anything is saved', async () => {
-    const { device: a, store } = await firstDevice();
-    await seed(a); await a.engine.syncOnce();
-    const s1 = (await loadSession(a.db))!;
-    const good = await makePairingPayload(s1, 'correct horse battery staple');
-    const other = encodePairing(s1.datasetId, randomBytes(32));
-    const dbB = new GoldDb('pair-bad-' + Math.random());
-    const { StoreTransport } = await import('../src/infrastructure/sync/storeTransport');
-    const t = new StoreTransport(store);
-    await expect(joinWithPairing(dbB, t, other)).rejects.toThrow(/does not open this book/);
-    await expect(joinWithPairing(dbB, t, good.slice(0, -6))).rejects.toThrow();
-    await expect(joinWithPairing(dbB, t, encodePairing('some-other-dataset', randomBytes(32)))).rejects.toThrow(/different book/);
-    expect(await dbB.keyMetadata.count()).toBe(0);
-  });
-  it('typed-passphrase fallback also works, and a wrong passphrase saves nothing', async () => {
+  it('legacy passphrase still works, and a wrong passphrase saves nothing', async () => {
     const { store } = await firstDevice();
     const dbB = new GoldDb('pw-b-' + Math.random());
     const { StoreTransport } = await import('../src/infrastructure/sync/storeTransport');
     await expect(joinWithPassphrase(dbB, new StoreTransport(store), 'nope nope nope nope')).rejects.toBeInstanceOf(WrongPassphraseError);
     expect(await dbB.keyMetadata.count()).toBe(0);
     await joinWithPassphrase(dbB, new StoreTransport(store), 'correct horse battery staple');
-    expect(await dbB.keyMetadata.count()).toBe(2);
+    expect(await dbB.keyMetadata.count()).toBe(4);
   });
 });
 

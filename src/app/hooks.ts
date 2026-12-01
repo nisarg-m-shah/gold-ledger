@@ -21,7 +21,7 @@ export function useSyncStatus(rt: Runtime): SyncStatus {
   return pending === undefined ? s : { ...s, pending };
 }
 export function useBackupMeta(rt: Runtime) {
-  return useLiveQuery(() => getMeta<{ at: number; count: number; pending: number; confirmed: boolean; confirmedAt?: number }>(rt.db.backupMeta, 'lastExport'), [rt.db]);
+  return useLiveQuery(() => getMeta<{ at: number; count: number; pending: number; confirmed: boolean; confirmedAt?: number; method?: 'shared' | 'downloaded' }>(rt.db.backupMeta, 'lastExport'), [rt.db]);
 }
 export function useAuthEmail(rt: Runtime): string | null {
   const [e, setE] = useState(rt.auth.current());

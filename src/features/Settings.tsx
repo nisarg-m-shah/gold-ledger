@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { makePairingPayload, verifyPassphrase } from '../application/book';
-import { QrShow } from './Qr';
-import { confirmBackupSaved, exportBackup, importBackup } from '../infrastructure/backup/backup';
+import { generateRecoveryCode, localRaw, refreshBookMetadata, relinkFromDevice } from '../application/book';
+import { checkPassphrase } from '../infrastructure/crypto/crypto';
+import { RecoverySave } from './Recovery';
+import { recordBackupHandoff, exportBackup, importBackup } from '../infrastructure/backup/backup';
 import { wipeLocal } from '../infrastructure/local/db';
 import type { Runtime } from '../app/runtime';
 import { useAuthEmail, useBackupMeta, useOnline, useSyncStatus } from '../app/hooks';
@@ -27,17 +28,28 @@ export function Settings({ rt, onWiped, persisted }: { rt: Runtime; onWiped: () 
   const online = useOnline();
   const email = useAuthEmail(rt);
   const bm = useBackupMeta(rt);
-  const verifiedAt = useLiveQuery(() => getMeta<number>(rt.db.appMeta, 'passphraseVerifiedAt'), [rt.db]);
-  const [sheet, setSheet] = useState<null | 'verify' | 'restore' | 'wipe' | 'saved' | 'login' | 'pair'>(null);
+  const recoveryWrap = useLiveQuery(() => getMeta(rt.db.keyMetadata, 'recoveryKey'), [rt.db]);
+  const owner = useLiveQuery(() => getMeta<string>(rt.db.appMeta, 'ownerUid'), [rt.db]);
+  const needsUpgrade = !recoveryWrap || (rt.cloudMode === 'firebase' && !owner);
+  const [sheet, setSheet] = useState<null | 'security' | 'change' | 'restore' | 'wipe' | 'login' | 'recover'>(null);
+  const [exporting, setExporting] = useState(false);
   const [simOffline, setSimOffline] = useState(rt.faults?.offline ?? false);
   useEffect(() => { if (rt.faults) rt.faults.offline = simOffline; }, [simOffline, rt.faults]);
 
   const doExport = async () => {
+    if (exporting) return;
+    setExporting(true);
     try {
+      if (online && !needsUpgrade && rt.auth.currentId() === owner) {
+        try { await refreshBookMetadata(rt.db, rt.transport, rt.session); } catch { /* backup still works offline with the saved recovery key */ }
+      }
       const b = await exportBackup(rt.db, rt.session);
       const r = await shareOrDownload(b.json, b.filename);
-      if (r !== 'cancelled') setSheet('saved');
+      if (r === 'cancelled') return;
+      await recordBackupHandoff(rt.db, b, r);
+      toast(r === 'shared' ? 'Backup shared. Keep a copy outside this phone.' : 'Backup download requested. Keep a copy outside this phone.');
     } catch (e) { toast(errMsg(e)); }
+    finally { setExporting(false); }
   };
 
   return (
@@ -59,15 +71,18 @@ export function Settings({ rt, onWiped, persisted }: { rt: Runtime; onWiped: () 
       <h3>Backup</h3>
       <div className="card stack">
         <p className="small" style={{ margin: 0 }}>Syncing is not a backup. Save a backup file somewhere that is <b>not</b> this phone (Files, Google Drive, WhatsApp to yourself).</p>
-        <div className="small muted">{bm ? `Last file made ${ago(bm.at)} · ${bm.confirmed ? 'you confirmed it was saved' : 'not confirmed as saved'}` : 'No backup made yet'}</div>
-        <div className="btnrow"><button onClick={doExport}>Make backup file</button><button className="plain" onClick={() => setSheet('restore')}>Restore file</button></div>
+        <div className="small muted">{bm ? `Last file made ${ago(bm.at)} · ${bm.method === 'downloaded' ? 'download requested' : bm.method === 'shared' ? 'shared' : bm.confirmed ? 'previously confirmed saved' : 'save not verified'}` : 'No backup made yet'}</div>
+        <div className="btnrow"><button disabled={exporting} onClick={doExport}>{exporting ? 'Preparing backup…' : 'Make backup file'}</button><button className="plain" onClick={() => setSheet('restore')}>Restore file</button></div>
       </div>
 
-      <h3>Passphrase & other phones</h3>
+      <h3>Security & other phones</h3>
       <div className="card stack">
-        <div className="small muted">{verifiedAt ? `Passphrase last checked ${ago(verifiedAt)}` : 'Passphrase not checked yet'}. It is not stored on this phone.</div>
-        <button onClick={() => setSheet('pair')}>Add another phone (show QR)</button>
-        <button className="plain" onClick={() => setSheet('verify')}>Check my passphrase</button>
+        {needsUpgrade ? <><p className="small">These are older books. Upgrade once using your original passphrase and login password. Your records stay intact.</p><button onClick={() => setSheet('security')}>Upgrade to one password</button></> : <>
+          <p className="small muted">Your login password unlocks your books. Keep the emergency recovery key somewhere safe outside your phones.</p>
+          <p className="small muted">To use another phone, open Gold Ledger there and sign in with the same email and password. Your books will sync automatically.</p>
+          {rt.cloudMode === 'firebase' && <button className="plain" onClick={() => setSheet('change')}>Change password</button>}
+          <button className="plain" onClick={() => setSheet('recover')}>Recover after password reset / replace recovery key</button>
+        </>}
       </div>
 
       <h3>This phone</h3>
@@ -87,14 +102,7 @@ export function Settings({ rt, onWiped, persisted }: { rt: Runtime; onWiped: () 
         {rt.cloudMode === 'demo' && <div className="small muted">Tip: open this page with <code>?device=B</code> at the end of the address in another tab to try a second phone.</div>}
       </div>
 
-      {sheet === 'saved' && (
-        <Sheet title="Is the file saved?" onClose={() => setSheet(null)}>
-          <p>Check that the backup file is really in Files, Drive or wherever you sent it. Tap below only when you have seen it there.</p>
-          <div className="btnrow"><button onClick={async () => { await confirmBackupSaved(rt.db); setSheet(null); toast('Backup confirmed'); }}>Yes, it is saved</button><button className="plain" onClick={() => setSheet(null)}>Not yet</button></div>
-        </Sheet>
-      )}
-      {sheet === 'verify' && <CodeSheet title="Check passphrase" cta="Check" onClose={() => setSheet(null)} onSubmit={async (c) => { if (!(await verifyPassphrase(rt.db, rt.session, c))) throw new Error('That passphrase does not match this book.'); toast('Passphrase is correct'); }} />}
-      {sheet === 'pair' && <PairSheet rt={rt} onClose={() => setSheet(null)} />}
+      {(sheet === 'security' || sheet === 'change' || sheet === 'recover') && <SecuritySheet rt={rt} mode={sheet} onClose={() => setSheet(null)} />}
       {sheet === 'restore' && <RestoreSheet rt={rt} onClose={() => setSheet(null)} />}
       {sheet === 'wipe' && <WipeSheet rt={rt} pending={s.pending} onClose={() => setSheet(null)} onWiped={onWiped} />}
       {sheet === 'login' && <LoginSheet rt={rt} onClose={() => setSheet(null)} />}
@@ -102,31 +110,57 @@ export function Settings({ rt, onWiped, persisted }: { rt: Runtime; onWiped: () 
   );
 }
 
-function CodeSheet({ title, cta, onClose, onSubmit }: { title: string; cta: string; onClose: () => void; onSubmit: (code: string) => Promise<void> }) {
-  const [c, setC] = useState(''); const [err, setErr] = useState('');
-  return (
-    <Sheet title={title} onClose={onClose}>
-      <input type="password" value={c} onChange={(e) => setC(e.target.value)} placeholder="Passphrase" autoCapitalize="none" autoCorrect="off" autoFocus />
-      {err && <div className="err">{err}</div>}
-      <div className="btnrow" style={{ marginTop: 14 }}><button onClick={async () => { try { await onSubmit(c); onClose(); } catch (e) { setErr(errMsg(e)); } }}>{cta}</button></div>
-    </Sheet>
-  );
-}
-
-function PairSheet({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
-  const [pw, setPw] = useState(''); const [err, setErr] = useState(''); const [payload, setPayload] = useState<string | null>(null); const [busy, setBusy] = useState(false);
-  return (
-    <Sheet title="Add another phone" onClose={onClose}>
-      {!payload ? (
-        <>
-          <p className="small muted">1. On the new phone choose “Scan from first phone”. 2. Enter your passphrase here to show the code. 3. Point the new phone at this screen.</p>
-          <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Passphrase" autoCapitalize="none" autoCorrect="off" autoFocus />
-          {err && <div className="err">{err}</div>}
-          <div className="btnrow" style={{ marginTop: 14 }}><button disabled={busy || !pw} onClick={async () => { setBusy(true); try { setPayload(await makePairingPayload(rt.session, pw)); setErr(''); } catch (e) { setErr(errMsg(e)); } finally { setBusy(false); } }}>{busy ? 'Unlocking…' : 'Show QR code'}</button></div>
-        </>
-      ) : <QrShow text={payload} onExpire={() => { setPayload(null); setPw(''); onClose(); }} />}
-    </Sheet>
-  );
+function SecuritySheet({ rt, mode, onClose }: { rt: Runtime; mode: 'security' | 'change' | 'recover'; onClose: () => void }) {
+  const [email, setEmail] = useState(rt.auth.current() ?? '');
+  const [pw, setPw] = useState(''); const [newPw, setNewPw] = useState(''); const [repeat, setRepeat] = useState('');
+  const [legacy, setLegacy] = useState(''); const [err, setErr] = useState(''); const [info, setInfo] = useState(''); const [busy, setBusy] = useState(false);
+  const [recovery] = useState(() => generateRecoveryCode());
+  const [downloaded, setDownloaded] = useState(false); const [replace, setReplace] = useState(mode === 'security');
+  const demo = rt.cloudMode === 'demo'; const change = mode === 'change'; const upgrade = mode === 'security';
+  const strength = checkPassphrase(change ? newPw : pw);
+  const run = async () => {
+    setBusy(true); setErr(''); setInfo('');
+    let changed = false;
+    try {
+      if (!strength.ok) throw new Error(strength.hint);
+      // Verify Auth identity and ownership BEFORE modifying Firebase Auth or cloud wrappers.
+      if (!demo) {
+        if (rt.auth.current() !== email) await rt.auth.signIn(email.trim(), pw);
+        else await rt.auth.verifyPassword(pw);
+      } else await rt.auth.signIn(email,pw);
+      const uid = rt.auth.currentId();
+      if (!uid) throw new Error('Sign in first.');
+      const owner = await getMeta<string>(rt.db.appMeta, 'ownerUid');
+      const ds = await rt.transport.getDataset();
+      if (owner && owner !== uid || !ds || ds.datasetId !== rt.session.datasetId) throw new Error('This is not the account that owns these books.');
+      if (upgrade && ds.recoveryKey && replace) {
+        setReplace(false); setDownloaded(false);
+        setInfo('These books were already upgraded on another phone. Keep the emergency key saved on that phone; you do not need a new one. Tap Upgrade books again to reconnect this phone.');
+        return;
+      }
+      // Verify local key availability before changing the login password.
+      await localRaw(rt.db, rt.session, legacy || undefined);
+      if (change && !demo) { await rt.auth.changePassword(pw, newPw); changed = true; }
+      await relinkFromDevice(rt.db, rt.transport, rt.session, change ? newPw : pw, uid, legacy || undefined, replace ? recovery : undefined);
+      toast(change ? 'Password changed' : upgrade ? 'Books upgraded' : 'Password linked to your books');
+      // Session metadata and sync guards reload; local records and queue remain untouched.
+      location.reload();
+    } catch(e) {
+      setErr((changed ? 'Your login password changed, but linking it to the books did not finish. Keep this phone and your recovery key. Close this screen, then use Recover after password reset with the NEW password. ' : '') + errMsg(e));
+    } finally { setBusy(false); }
+  };
+  return <Sheet title={change ? 'Change password' : upgrade ? 'Upgrade to one password' : 'Recover encrypted books'} onClose={onClose}>
+    <p className="small">{change ? 'Your records stay encrypted with the same key. If the internet drops during this operation, you can finish linking the new password on this phone or with your recovery key.' : upgrade ? 'Enter the old passphrase one last time. Save the emergency key, then use only your login password.' : 'If you reset your password by email, sign in with the new password here to reconnect it to your books. You can also replace your emergency key. Keep the old key if you have older encrypted backup files; changing a wrapper cannot revoke copies already saved.'}</p>
+    {!demo && <><label>Account email</label><input type="email" value={email} autoComplete="username" onChange={e=>setEmail(e.target.value)}/></>}
+    <label>{change ? 'Current login password' : 'Login password'}</label><input type="password" value={pw} autoComplete="current-password" onChange={e=>setPw(e.target.value)}/>
+    {change && <><label>New password</label><input type="password" autoComplete="new-password" value={newPw} onChange={e=>setNewPw(e.target.value)}/><label>Confirm new password</label><input type="password" autoComplete="new-password" value={repeat} onChange={e=>setRepeat(e.target.value)}/></>}
+    {upgrade && <><label>Original passphrase</label><input type="password" value={legacy} onChange={e=>setLegacy(e.target.value)}/></>}
+    <p className="small muted">{strength.hint}</p>
+    {!upgrade && !change && <><button className="plain" disabled={busy||!email||demo} onClick={async()=>{try{await rt.auth.resetPassword(email.trim());setInfo('If the account exists, a reset link has been sent. Return here with your new password.');}catch(e){setErr(errMsg(e));}}}>Send email password reset</button><label style={{display:'flex',gap:8,alignItems:'center'}}><input type="checkbox" style={{width:24}} checked={replace} onChange={e=>{setReplace(e.target.checked);setDownloaded(false);}}/> Replace emergency recovery key</label></>}
+    {replace && <RecoverySave code={recovery} downloaded={downloaded} onDownloaded={()=>setDownloaded(true)}/>}
+    {info && <div className="banner">{info}</div>}{err && <div className="err">{err}</div>}
+    <div className="btnrow"><button disabled={busy||!pw||!strength.ok||(!demo&&!email)||(change&&newPw!==repeat)||(upgrade&&!legacy)||(replace&&!downloaded)} onClick={run}>{busy?'Please wait…':change?'Change password':upgrade?'Upgrade books':'Reconnect password'}</button></div>
+  </Sheet>;
 }
 
 function RestoreSheet({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
@@ -151,7 +185,7 @@ function WipeSheet({ rt, pending, onClose, onWiped }: { rt: Runtime; pending: nu
   const ok = t === 'REMOVE' && (pending === 0 || ack);
   return (
     <Sheet title="Remove data from this phone" onClose={onClose}>
-      <p>This erases the books and the key from <b>this phone only</b>. You can connect again later with your passphrase or by scanning from another phone.</p>
+      <p>This erases the books and the key from <b>this phone only</b>. You can connect again later with your login password or emergency recovery key.</p>
       {pending > 0 && (
         <div className="banner bad"><b>{pending} change(s) have not reached the cloud.</b>They will be lost unless you make a backup file first.
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', color: 'inherit' }}><input type="checkbox" style={{ width: 22, minHeight: 22 }} checked={ack} onChange={(e) => setAck(e.target.checked)} /> I understand they will be lost</label></div>
@@ -170,7 +204,7 @@ function LoginSheet({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
       <label>Email</label><input value={em} type="email" autoCapitalize="none" onChange={(e) => setEm(e.target.value)} />
       <label>Password</label><input value={pw} type="password" onChange={(e) => setPw(e.target.value)} />
       {err && <div className="err">{err}</div>}
-      <div className="btnrow" style={{ marginTop: 14 }}><button onClick={async () => { try { await rt.auth.signIn(em.trim(), pw); onClose(); rt.engine.syncOnce(); } catch (e) { setErr(errMsg(e)); } }}>Sign in</button></div>
+      <div className="btnrow" style={{ marginTop: 14 }}><button onClick={async () => { try { await rt.auth.signIn(em.trim(), pw); const owner=await getMeta<string>(rt.db.appMeta,'ownerUid'); if(owner && owner!==rt.auth.currentId()){await rt.auth.signOut();throw new Error('Use the account that owns these books.');} onClose(); rt.engine.syncOnce(); } catch (e) { setErr(errMsg(e)); } }}>Sign in</button></div>
     </Sheet>
   );
 }

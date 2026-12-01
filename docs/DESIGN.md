@@ -1,4 +1,6 @@
-# Design notes: spec critique, decisions, assumptions
+# Historical design notes: spec critique, decisions, assumptions
+
+**Superseded for credentials and device connection:** see the current README. Both phones now sign in with the same email and password, with an emergency recovery key. The earlier QR implementation described below has been removed. Historical testing results are not results for the current revision.
 
 ## What problem this actually solves
 The owner's Excel works but is tedious on a phone. The value is **fast entry on the phone + an always-correct

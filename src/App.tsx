@@ -66,23 +66,24 @@ function Main({ rt, onWiped }: { rt: Runtime; onWiped: () => void }) {
     })();
   }, []);
 
-  if (!status.offlineReady)
+  if (!status.offlineReady && route[0] !== 'settings')
     return (
       <>
         <h1 style={{ marginTop: 40 }}>Downloading your books…</h1>
         <p className="muted">This phone is not ready for offline use until the first download finishes. Keep this screen open.</p>
         <StatusPill s={status} online={online} />
         {status.lastError && <div className="err">{status.lastError}</div>}
-        <div className="btnrow" style={{ marginTop: 16 }}><button onClick={() => rt.engine.syncOnce({ full: true })}>Try again</button></div>
+        <div className="btnrow" style={{ marginTop: 16 }}><button onClick={() => rt.engine.syncOnce({ full: true })}>Try again</button><button className="plain" onClick={() => (location.hash = '/settings')}>Settings</button></div>
       </>
     );
 
   const eventsSinceBackup = bm ? events.length - bm.count : events.length;
-  const backupDue = events.length > 0 && (!bm?.confirmed || eventsSinceBackup >= 25 || Date.now() - (bm.confirmedAt ?? bm.at) > 7 * 864e5);
+  const backupHandedOff = !!(bm?.method || bm?.confirmed);
+  const backupDue = events.length > 0 && (!backupHandedOff || eventsSinceBackup >= 25 || Date.now() - (bm.confirmedAt ?? bm.at) > 7 * 864e5);
   const backupBanner = backupDue ? (
     <div className="banner gold">
       <b>Back up your data</b>
-      <span className="small">{!bm?.confirmed ? 'No saved backup yet.' : `Last saved backup ${ago(bm.confirmedAt ?? bm.at)}.`} Keep a copy outside this phone.</span>
+      <span className="small">{!bm || !backupHandedOff ? 'No backup download or share recorded yet.' : `Last backup export ${ago(bm.confirmedAt ?? bm.at)}.`} Keep a copy outside this phone.</span>
       <div><button className="small" onClick={() => (location.hash = '/settings')}>Go to backup</button></div>
     </div>
   ) : null;

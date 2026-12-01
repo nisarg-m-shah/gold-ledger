@@ -6,6 +6,7 @@ import { TransportError, type DatasetRecord, type PullPage, type PutResult, type
 export interface CloudStore {
   getDataset(): Promise<DatasetRecord | null>;
   setDataset(rec: DatasetRecord): Promise<boolean>; // false if one already exists
+  replaceDataset(rec: DatasetRecord, expectedRevision: number): Promise<boolean>;
   getEvent(id: string): Promise<Envelope | null>;
   addEvent(env: Envelope): Promise<void>;
   listAfter(seq: number, limit: number): Promise<{ seq: number; env: Envelope }[]>;
@@ -21,6 +22,10 @@ export class MemoryStore implements CloudStore {
     if (this.dataset) return false;
     this.dataset = rec;
     return true;
+  }
+  async replaceDataset(rec: DatasetRecord, expectedRevision: number) {
+    if (!this.dataset || this.dataset.datasetId !== rec.datasetId || (this.dataset.revision ?? 0) !== expectedRevision) return false;
+    this.dataset = rec; return true;
   }
   async getEvent(id: string) { return this.events.find((e) => e.env.id === id)?.env ?? null; }
   async addEvent(env: Envelope) { this.events.push({ seq: this.next++, env }); }
@@ -50,6 +55,13 @@ export class DexieStore implements CloudStore {
       if (await this.ds.get('dataset')) return false;
       await this.ds.put({ key: 'dataset', ...rec });
       return true;
+    });
+  }
+  async replaceDataset(rec: DatasetRecord, expectedRevision: number) {
+    return this.db.transaction('rw', this.ds, async () => {
+      const current = await this.ds.get('dataset');
+      if (!current || current.datasetId !== rec.datasetId || (current.revision ?? 0) !== expectedRevision) return false;
+      await this.ds.put({ key: 'dataset', ...rec }); return true;
     });
   }
   async getEvent(id: string) { return (await this.ev.where('id').equals(id).first())?.env ?? null; }
@@ -84,6 +96,11 @@ export class StoreTransport implements Transport {
   }
   async getDataset() { this.guard(); return this.store.getDataset(); }
   async createDataset(rec: DatasetRecord) { this.guard(); return (await this.store.setDataset(rec)) ? 'created' as const : 'exists' as const; }
+  async replaceKeyMetadata(datasetId: string, expectedRevision: number, next: Pick<DatasetRecord, 'wrappedKey' | 'recoveryKey' | 'keyFingerprint'>) {
+    this.guard();
+    const ds = await this.store.getDataset();
+    if (!ds || ds.datasetId !== datasetId || !await this.store.replaceDataset({ ...ds, ...next, revision: expectedRevision + 1 }, expectedRevision)) throw new Error('Security settings changed on another device. Please retry.');
+  }
   async put(_datasetId: string, env: Envelope): Promise<PutResult> {
     this.guard();
     if (this.faults.failNextPuts > 0) {

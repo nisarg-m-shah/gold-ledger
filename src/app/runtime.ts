@@ -1,9 +1,9 @@
 import { loadSession, type Session } from '../application/book';
 import { Ledger } from '../application/ledger';
-import { GoldDb } from '../infrastructure/local/db';
+import { GoldDb, getMeta } from '../infrastructure/local/db';
 import { SyncEngine } from '../infrastructure/sync/engine';
 import { DexieStore, StoreTransport } from '../infrastructure/sync/storeTransport';
-import type { AuthPort, Transport } from '../infrastructure/sync/transport';
+import { TransportError, type AuthPort, type Transport } from '../infrastructure/sync/transport';
 
 export type CloudMode = 'firebase' | 'demo';
 
@@ -26,6 +26,10 @@ class DemoAuth implements AuthPort {
   private email: string | null = 'demo@this-browser';
   private cbs = new Set<(e: string | null) => void>();
   current() { return this.email; }
+  currentId() { return this.email ? 'demo' : null; }
+  async verifyPassword(_password: string) {}
+  async changePassword(_oldPassword: string, _newPassword: string) {}
+  async resetPassword(_email: string) { throw new Error('Email reset is not available in demo mode.'); }
   async ready() {}
   async signIn() { this.set('demo@this-browser'); }
   async signUp() { this.set('demo@this-browser'); }
@@ -41,7 +45,8 @@ export async function createServices(): Promise<Services> {
   const params = new URLSearchParams(location.search);
   // ?device=B opens a second, separate "phone" in the same browser (demo mode) for trying two-phone sync on a laptop.
   const deviceLabel = (params.get('device') ?? '').replace(/[^a-z0-9]/gi, '').slice(0, 8);
-  const db = new GoldDb(deviceLabel ? `gold-local-${deviceLabel}` : 'gold-local');
+  const prefix = firebaseConfigured && params.has('demo') ? 'gold-demo-local' : 'gold-local';
+  const db = new GoldDb(deviceLabel ? `${prefix}-${deviceLabel}` : prefix);
 
   if (firebaseConfigured && !params.has('demo')) {
     const { createFirebase } = await import('../infrastructure/firebase/firebaseAdapter');
@@ -62,7 +67,19 @@ export async function buildRuntime(s: Services): Promise<Runtime | null> {
   const session = await loadSession(s.db);
   if (!session) return null;
   const ledger = new Ledger(s.db, session.dek, session.datasetId, session.deviceId);
-  const engine = new SyncEngine(s.db, s.transport, session.dek, session.datasetId);
+  // Existing local books remain readable offline. Never upload them under another Firebase account.
+  const guard = async () => {
+    if (s.cloudMode !== 'firebase') return;
+    const owner = await getMeta<string>(s.db.appMeta, 'ownerUid');
+    if (!owner) throw new TransportError('auth', 'Upgrade these books in Settings to resume cloud sync.');
+    if (s.auth.currentId() !== owner) throw new TransportError('auth', 'Sign in to the account that owns these books.');
+  };
+  const guarded: Transport = {
+    ...s.transport,
+    async put(id, env) { await guard(); return s.transport.put(id, env); },
+    async pull(id, cursor, size) { await guard(); return s.transport.pull(id, cursor, size); },
+  };
+  const engine = new SyncEngine(s.db, guarded, session.dek, session.datasetId);
   await engine.refreshCounts();
   return { ...s, session, ledger, engine };
 }

@@ -6,8 +6,8 @@ import type { LedgerEvent } from '../../domain/types';
  *  - AAD binds protocol version, dataset id, event id and key version, so ciphertext can't be swapped between
  *    events or datasets without detection.
  *  - The DEK is wrapped (AES-GCM) under a key stretched from the owner's PASSPHRASE with PBKDF2-SHA256.
- *    The passphrase is never stored. Only the wrapped key goes to the cloud.
- *  - A second phone gets the DEK either by typing the passphrase or by scanning a QR shown on the first phone.
+ *    The login password (legacy: passphrase) is not stored by this app. Only the wrapped key goes to the cloud. Firebase Auth receives the login password for authentication.
+ *  - A second phone unlocks the wrapped DEK locally using the login password (or recovery secret).
  *  - On a device the DEK is kept as a non-extractable CryptoKey, so normal use never asks for the passphrase.
  */
 
@@ -18,7 +18,7 @@ const PROTOCOL = 1;
 export class IntegrityError extends Error {}
 export class WrongPassphraseError extends Error {
   constructor() {
-    super('That passphrase does not match this book.');
+    super('That password or recovery key does not match this book.');
   }
 }
 
@@ -100,19 +100,6 @@ export async function unwrapDek(w: WrappedKey, passphrase: string, datasetId: st
   } catch {
     throw new WrongPassphraseError();
   }
-}
-
-// ---- Pairing (QR) payload: carries the dataset key from phone 1 to phone 2 ----
-const PAIR_PREFIX = 'GLP1';
-export function encodePairing(datasetId: string, dekRaw: Uint8Array): string {
-  return `${PAIR_PREFIX}.${datasetId}.${b64(dekRaw)}`;
-}
-export function decodePairing(text: string): { datasetId: string; dekRaw: Uint8Array } {
-  const [prefix, datasetId, key] = text.trim().split('.');
-  if (prefix !== PAIR_PREFIX || !datasetId || !key) throw new Error('That is not a Gold Ledger pairing code.');
-  const dekRaw = unb64(key);
-  if (dekRaw.length !== 32) throw new Error('That pairing code is damaged.');
-  return { datasetId, dekRaw };
 }
 
 // ---- Event envelopes ----
